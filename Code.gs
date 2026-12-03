@@ -5,26 +5,103 @@ function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index').setTitle('まなびの振り返り');
 }
 
-// Run from the editor of the spreadsheet-bound project.
+// Compatibility entry point for existing spreadsheet-bound projects.
 function setup_() {
-  const book = SpreadsheetApp.getActiveSpreadsheet();
-  if (!book) throw new Error('スプレッドシートに紐づいたApps Scriptから実行してください。');
-  Object.entries(TABS).forEach(([key, name]) => {
-    if (book.getSheetByName(name)) return;
-    const sheet = book.insertSheet(name);
-    sheet.appendRow(key === 'users' ? ['学校メールアドレス', '氏名', '役割（teacher / student）', '出席番号'] : ['ID', 'データ']);
+  return locked_(() => {
+    const props = PropertiesService.getScriptProperties();
+    const id = props.getProperty('BOOK_ID');
+    const book = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+    if (!book) throw new Error('ウェブアプリの初期設定画面で新規作成または紐づけを行ってください。');
+    initializeBook_(book, '管理者');
+    return book.getUrl();
+  });
+}
+
+function owner_() {
+  const active = Session.getActiveUser().getEmail().trim().toLowerCase();
+  const effective = Session.getEffectiveUser().getEmail().trim().toLowerCase();
+  return Boolean(active && active === effective);
+}
+
+function initializeBook_(book, name) {
+  const headers = ['学校メールアドレス', '氏名', '役割（teacher / student）', '出席番号'];
+  // Check existing sheets before writing, so an unrelated spreadsheet is not reused accidentally.
+  Object.entries(TABS).forEach(([key, title]) => {
+    const sheet = book.getSheetByName(title);
+    const expected = key === 'users' ? headers : ['ID', 'データ'];
+    if (sheet && sheet.getLastRow() > 0 &&
+        sheet.getRange(1, 1, 1, expected.length).getDisplayValues()[0].join('|') !== expected.join('|')) {
+      throw new Error('同名のシートに別のデータがあります。空のスプレッドシートを指定してください。');
+    }
+  });
+  Object.entries(TABS).forEach(([key, title]) => {
+    const sheet = book.getSheetByName(title) || book.insertSheet(title);
+    if (!sheet.getLastRow()) sheet.appendRow(key === 'users' ? headers : ['ID', 'データ']);
     sheet.setFrozenRows(1);
   });
-  const roster = book.getSheetByName(TABS.users);
-  if (roster.getLastRow() === 1) {
-    roster.appendRow([Session.getEffectiveUser().getEmail(), '管理者', 'teacher', '']);
+  const email = Session.getEffectiveUser().getEmail().trim().toLowerCase();
+  const roster = rows_(book, 'users', 4);
+  const matches = roster.map((row, index) => ({ row, index }))
+    .filter(item => item.row[0].trim().toLowerCase() === email);
+  if (!email || matches.length > 1) throw new Error('管理者のメールアドレスを確認してください。');
+  if (matches.length) {
+    const item = matches[0];
+    book.getSheetByName(TABS.users).getRange(item.index + 2, 1, 1, 4)
+      .setValues([[email, item.row[1] || name, 'teacher', item.row[3]]]);
+  } else {
+    book.getSheetByName(TABS.users).appendRow([email, name, 'teacher', '']);
   }
+  SpreadsheetApp.flush();
   PropertiesService.getScriptProperties().setProperty('BOOK_ID', book.getId());
+}
+
+function initialize_(data) {
+  if (!owner_()) throw new Error('公開した管理者アカウントで初期設定してください。');
+  return locked_(() => {
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('BOOK_ID')) throw new Error('初期設定は完了しています。画面を再読み込みしてください。');
+    const name = clean_(data.name, 100, true);
+    if (/^[=+@-]/.test(name)) throw new Error('表示名の先頭に記号は使えません。');
+    let book;
+    if (data.mode === 'existing') {
+      const input = clean_(data.spreadsheet, 500, true);
+      const match = input.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+      const id = match ? match[1] : input;
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('スプレッドシートのURLまたはIDを確認してください。');
+      book = SpreadsheetApp.openById(id);
+    } else if (data.mode === 'new') {
+      const title = clean_(data.title, 100, true);
+      const pending = props.getProperty('PENDING_BOOK_ID');
+      book = pending ? SpreadsheetApp.openById(pending) : SpreadsheetApp.create(title);
+      props.setProperty('PENDING_BOOK_ID', book.getId());
+    } else {
+      throw new Error('作成方法を選んでください。');
+    }
+    initializeBook_(book, name);
+    return true;
+  });
+}
+
+function registerTeacher_(book, data) {
+  const email = clean_(data.email, 254, true).toLowerCase();
+  const name = clean_(data.name, 100, true);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || /^[=+@-]/.test(email) || /^[=+@-]/.test(name)) {
+    throw new Error('メールアドレスと氏名を確認してください。');
+  }
+  if (rows_(book, 'users', 4).some(row => row[0].trim().toLowerCase() === email)) {
+    throw new Error('このメールアドレスはすでに名簿に登録されています。');
+  }
+  book.getSheetByName(TABS.users).appendRow([email, name, 'teacher', '']);
+  return true;
 }
 
 function api(action, payload) {
   const id = PropertiesService.getScriptProperties().getProperty('BOOK_ID');
-  if (!id) throw new Error('管理者による初期設定が必要です。');
+  if (!id) {
+    if (action === 'initialize') return initialize_(payload || {});
+    if (action === 'home' && owner_()) return { setup: true };
+    throw new Error('管理者による初期設定が必要です。');
+  }
   const email = Session.getActiveUser().getEmail().trim().toLowerCase();
   if (!email) throw new Error('学校のGoogleアカウントを確認できません。');
   const book = SpreadsheetApp.openById(id);
@@ -40,9 +117,14 @@ function api(action, payload) {
     .sort((a, b) => a.number.localeCompare(b.number, 'ja', {numeric: true}));
   const data = payload || {};
   if (action === 'home') {
-    return { name: user.name, teacher, units: entries_(book, 'units'),
+    return { name: user.name, teacher, admin: teacher && owner_(), units: entries_(book, 'units'),
       students: teacher ? students.map(({email, name, number}) => ({email, name, number})) : [],
       ai: teacher && Boolean(PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY')) };
+  }
+  if (action === 'settings' || action === 'registerTeacher') {
+    if (!teacher || !owner_()) throw new Error('公開した管理者アカウントで操作してください。');
+    if (action === 'registerTeacher') return locked_(() => registerTeacher_(book, data));
+    return { url: book.getUrl(), teachers: users.filter(person => person.role === 'teacher') };
   }
   if (action === 'saveUnit' && teacher) return locked_(() => saveUnit_(book, data));
   const unit = entries_(book, 'units').find(item => item.id === data.unit);

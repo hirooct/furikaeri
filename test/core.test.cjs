@@ -7,8 +7,10 @@ test('児童分離、単元変更後の回答編集、教師2名の返信', () =
   const tabs = new Map();
   let email = 'a@school.test';
   let sequence = 0;
+  let created = 0;
   const book = {
     getId: () => 'book',
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/book/edit',
     getSheetByName: name => tabs.get(name),
     insertSheet(name) {
       const rows = [];
@@ -29,7 +31,8 @@ test('児童分離、単元変更後の回答編集、教師2名の返信', () =
   };
   const props = new Map();
   const context = vm.createContext({
-    SpreadsheetApp: { getActiveSpreadsheet: () => book, openById: () => book, flush() {} },
+    SpreadsheetApp: { getActiveSpreadsheet: () => null, openById: () => book,
+      create: () => { created++; return book; }, flush() {} },
     Session: { getEffectiveUser: () => ({getEmail: () => 't@school.test'}),
       getActiveUser: () => ({getEmail: () => email}) },
     PropertiesService: { getScriptProperties: () => ({getProperty: key => props.get(key),
@@ -38,6 +41,16 @@ test('児童分離、単元変更後の回答編集、教師2名の返信', () =
     Utilities: { getUuid: () => 'id-' + ++sequence }
   });
   vm.runInContext(fs.readFileSync(require.resolve('../Code.gs'), 'utf8'), context);
+  assert.throws(() => context.api('initialize', {mode: 'new', name: '先生', title: '学級'}), /管理者/);
+  email = 't@school.test';
+  assert.equal(context.api('home').setup, true);
+  context.api('initialize', {mode: 'new', name: '管理者', title: '振り返り'});
+  assert.equal(created, 1);
+  assert.throws(() => context.initialize_({mode: 'new', name: '管理者', title: '再作成'}), /完了/);
+  assert.equal(created, 1);
+  props.delete('BOOK_ID');
+  context.api('initialize', {mode: 'existing', name: '管理者', spreadsheet: 'https://docs.google.com/spreadsheets/d/book/edit'});
+  assert.equal(props.get('BOOK_ID'), 'book');
   context.setup_();
   const roster = tabs.get('名簿');
   roster.appendRow(['a@school.test', '児童A', 'student', 1]);
@@ -50,6 +63,13 @@ test('児童分離、単元変更後の回答編集、教師2名の返信', () =
   const field = { type: 'text', label: '工夫したこと', required: true, examples: [], groups: [] };
   const setting = { subject: '体育', title: 'ハードル走', goal: '速くゴールする', hours: 4, fields: [field] };
   assert.throws(() => as('outsider', 'home'), /名簿/);
+  assert.throws(() => as('a', 'registerTeacher', {name: '別の先生', email: 'new@school.test'}), /管理者/);
+  as('t', 'registerTeacher', {name: '別の先生', email: 'new@school.test'});
+  assert.equal(as('new', 'home').teacher, true);
+  assert.equal(as('new', 'home').admin, false);
+  assert.throws(() => as('new', 'settings'), /管理者/);
+  assert.throws(() => as('t', 'registerTeacher', {name: '重複', email: 'new@school.test'}), /すでに/);
+  assert.equal(as('t', 'settings').url, book.getUrl());
   const unit = as('t', 'saveUnit', setting);
   const selection = { unit: unit.id, period: 1, student: 'a@school.test' };
   const answer = { ...selection, revision: unit.revision, version: 0, answers: {[unit.fields[0].id]: '助走を合わせた'} };

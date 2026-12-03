@@ -82,10 +82,12 @@ function panel(parent) {
 function render() {
   ++requestNumber;
   app.replaceChildren();
+  if (home.setup) { renderSetup(); return; }
   el('h1', home.teacher ? '先生用ページ' : 'わたしの振り返り', app);
   el('p', home.name + ' さん', app);
   const toolbar = el('div', null, app);
   toolbar.className = 'bar';
+  if (home.admin) button(toolbar, '管理者設定', renderSettings);
   if (home.teacher) button(toolbar, '＋ 単元を登録', () => editUnit());
   const subjects = [...new Set(home.units.map(unit => unit.subject))];
   if (!subjects.length) { el('p', '登録されている単元はありません。', app); return; }
@@ -155,6 +157,57 @@ function render() {
   }
   subject.onchange = units;
   units();
+}
+
+async function refreshHome() {
+  home = await rpc('home', {});
+  render();
+}
+
+function renderSetup() {
+  const box = panel(app);
+  el('h1', '初期設定', box);
+  el('p', 'このアプリを公開したGoogleアカウントが管理者になります。', box);
+  const name = control(box, '管理者の表示名');
+  const mode = select(box, '保存先', [['new', 'スプレッドシートを新規作成'], ['existing', '既存のスプレッドシートを紐づける']]);
+  const title = control(box, '新規スプレッドシート名', 'input', 'まなびの振り返り');
+  const spreadsheet = control(box, 'スプレッドシートのURLまたはID');
+  function toggle() {
+    title.parentElement.hidden = mode.value !== 'new';
+    spreadsheet.parentElement.hidden = mode.value !== 'existing';
+  }
+  mode.onchange = toggle;
+  toggle();
+  button(box, '保存先を設定して管理者を登録', async () => {
+    await rpc('initialize', { name: name.value, mode: mode.value, title: title.value, spreadsheet: spreadsheet.value });
+    await refreshHome();
+    message('管理者と保存先を登録しました。「管理者設定」から確認できます。');
+  }, true);
+}
+
+async function renderSettings() {
+  const data = await rpc('settings', {});
+  ++requestNumber;
+  app.replaceChildren();
+  const box = panel(app);
+  el('h1', '管理者設定', box);
+  const link = el('a', 'データ保存先のスプレッドシートを開く', box);
+  link.href = data.url;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  el('p', '児童はスプレッドシートの「名簿」で登録します。役割は student を指定してください。', box);
+  el('h2', '登録済みの先生', box);
+  data.teachers.forEach(person => el('p', person.name + '　' + person.email, box));
+  el('h2', '先生を追加', box);
+  const name = control(box, '氏名');
+  const email = control(box, '学校のGoogleアカウント（メールアドレス）');
+  email.type = 'email';
+  button(box, '先生を登録', async () => {
+    await rpc('registerTeacher', { name: name.value, email: email.value });
+    await renderSettings();
+    message('先生を登録しました。');
+  }, true);
+  button(box, '振り返りの画面に戻る', refreshHome);
 }
 
 function showRecord(parent, item, title, data, reload) {
