@@ -37,7 +37,7 @@ test('児童分離、単元変更後の回答編集、教師2名の返信', () =
     LockService: {getScriptLock: () => ({waitLock() {}, releaseLock() {}})},
     Utilities: { getUuid: () => 'id-' + ++sequence }
   });
-  vm.runInContext(fs.readFileSync(require.resolve('../src/Code.gs'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(require.resolve('../Code.gs'), 'utf8'), context);
   context.setup_();
   const roster = tabs.get('名簿');
   roster.appendRow(['a@school.test', '児童A', 'student', 1]);
